@@ -542,33 +542,89 @@ Responde ÚNICAMENTE con un JSON válido siguiendo el esquema solicitado.`;
   }
 
   /**
-   * Edición fotorealista directa con Gemini Nano Banana 2.1 / Nano Banana Pro
-   * usando la API oficial de Interactions (`@google/genai`) con conservación estricta
-   * de entorno, vidrios, faros, calaveras, rines, llantas y reflejos naturales.
+   * Construye la instrucción automotriz exacta combinando el texto/voz del cliente
+   * con el color OEM, acabado, piezas personalizadas y franjas 3D activas en el estudio.
    */
-  async editVehicleWithNanoBanana(rawPrompt, { stageCanvas, paintOptions, resetConversation = false } = {}) {
+  buildNanoBananaInstruction({ rawPrompt = "", paintOptions = {}, partPaints = null, detectedParts = [], decals = [] } = {}) {
+    const manual = (rawPrompt || "").trim();
+    if (manual) return manual;
+
+    const finishLabelMap = {
+      gloss: "high-gloss OEM clearcoat",
+      metallic: "fine automotive metallic flake",
+      pearl: "tri-coat pearlescent iridescent",
+      matte: "satin matte stealth PPF",
+      candy: "deep tri-coat candy apple translucent"
+    };
+    const finishDesc = finishLabelMap[paintOptions?.finish] || "automotive metallic";
+    const baseName = paintOptions?.name || paintOptions?.hex || "Cobalt Blue";
+    const lines = [
+      `Repaint ONLY the painted metal body panels of this vehicle to ${baseName} (${paintOptions?.hex || "#2563EB"}) with a realistic ${finishDesc} finish.`
+    ];
+
+    if (partPaints && typeof partPaints.entries === "function" && partPaints.size > 0) {
+      const partLabelById = new Map((detectedParts || []).map(p => [p.id, p.label]));
+      const overrides = [];
+      for (const [pid, spec] of partPaints.entries()) {
+        const label = partLabelById.get(pid) || pid;
+        overrides.push(`${label} in ${spec.name || spec.hex} (${finishLabelMap[spec.finish] || spec.finish || "gloss"})`);
+      }
+      if (overrides.length) {
+        lines.push(`Apply these specific two-tone panel accents: ${overrides.join("; ")}.`);
+      }
+    }
+
+    const activeStripes = (decals || []).filter(d => d.kind === "contour-stripe" || d.kind === "perspective-stripe");
+    if (activeStripes.length > 0) {
+      const stripeDescs = activeStripes.map(d => `${d.name || "racing stripes"} in color ${d.color || "#FFFFFF"}`);
+      lines.push(`Add cleanly contoured 3D automotive vinyl decals following panel curves: ${stripeDescs.join(", ")}.`);
+    }
+
+    return lines.join(" ");
+  }
+
+  /**
+   * Edición fotorealista directa con Gemini Nano Banana 2.1 / Nano Banana Pro
+   * usando la API oficial de Interactions (`@google/genai`) recortando exactamente
+   * el área útil de la fotografía (sin barras negras) para alinear 1:1 el Antes / Después.
+   */
+  async editVehicleWithNanoBanana(
+    rawPrompt,
+    { stageCanvas, drawRect = null, paintOptions = {}, partPaints = null, detectedParts = [], decals = [], resetConversation = false } = {}
+  ) {
     if (!this.hasGeminiKey()) {
       throw new Error("Agrega tu clave API de Google AI Studio en 'Configurar Gemini IA' para activar Nano Banana.");
     }
     const { GoogleGenAI } = await import("https://cdn.jsdelivr.net/npm/@google/genai/+esm");
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
 
-    const tmp = document.createElement("canvas");
-    tmp.width = 1280;
-    tmp.height = 720;
-    const tctx = tmp.getContext("2d");
-    tctx.drawImage(stageCanvas, 0, 0, 1280, 720);
-    const base64Jpg = tmp.toDataURL("image/jpeg", 0.90).split(",")[1];
+    // Recortar exactamente la fotografía real (sin barras negras de letterbox) para conservar proporción 1:1
+    const sx = Math.max(0, Math.round(drawRect?.x ?? 0));
+    const sy = Math.max(0, Math.round(drawRect?.y ?? 0));
+    const sw = Math.max(64, Math.round(drawRect?.w ?? stageCanvas.width));
+    const sh = Math.max(64, Math.round(drawRect?.h ?? stageCanvas.height));
 
-    const requestedInstruction = (rawPrompt || "").trim() ||
-      `Repaint ONLY the painted metal body panels of this vehicle to ${paintOptions?.name || paintOptions?.hex || "Metallic Cobalt Blue"} (${paintOptions?.finish || "metallic"} finish).`;
+    const tmp = document.createElement("canvas");
+    tmp.width = sw;
+    tmp.height = sh;
+    const tctx = tmp.getContext("2d");
+    tctx.drawImage(stageCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    const base64Jpg = tmp.toDataURL("image/jpeg", 0.92).split(",")[1];
+
+    const requestedInstruction = this.buildNanoBananaInstruction({
+      rawPrompt,
+      paintOptions,
+      partPaints,
+      detectedParts,
+      decals
+    });
 
     const masterPrompt = `You are a master automotive paint & body-shop visual editor for El Rayo Autodesign Studio.
 Edit the provided vehicle photo strictly following the client's request:
 "${requestedInstruction}"
 
 STRICT PRESERVATION RULES (DO NOT VIOLATE):
-1. Keep the EXACT same vehicle, exact camera angle, exact framing, and 100% identical background/environment (sky, trees, buildings, ground, shadows).
+1. Keep the EXACT same vehicle, exact camera angle, exact framing, and 100% identical background/environment (sky, trees, buildings, ground, shadows). Do not crop, zoom, or add borders.
 2. DO NOT paint or alter ANY windows, windshield, rear glass, chrome/black window moldings, black B-pillars, headlights, taillights, turn signals, front grille mesh, emblems, license plate, wheels, rims, tires, brake calipers, or lower unpainted black plastic chin/diffuser trim.
 3. Apply realistic automotive OEM paint ONLY to the requested painted body panels, preserving true sheet-metal panel shutlines, specular sky reflections, natural ambient occlusion, and real clearcoat depth.
 4. If stripes/decals are requested, contour them naturally along the 3D curvature and perspective of the metal panels, clipped cleanly at panel seams and never overlapping windows or wheel wells.`;
@@ -578,6 +634,7 @@ STRICT PRESERVATION RULES (DO NOT VIOLATE):
 
     const payload = {
       model: modelToUse,
+      response_modalities: ["TEXT", "IMAGE"],
       input: usePrev
         ? masterPrompt
         : [
@@ -590,7 +647,6 @@ STRICT PRESERVATION RULES (DO NOT VIOLATE):
     const interaction = await ai.interactions.create(payload);
     if (interaction?.id) this.lastNanoBananaInteractionId = interaction.id;
 
-    // Extraer imagen generada desde outputImage / output_image o steps
     let imgObj = interaction?.outputImage || interaction?.output_image || null;
     if (!imgObj && Array.isArray(interaction?.steps)) {
       for (let i = interaction.steps.length - 1; i >= 0; i--) {

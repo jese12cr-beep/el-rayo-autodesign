@@ -35,7 +35,8 @@ Thumbs.db
 tmp/
 scratch/
 
-# Node
+# Node / Capacitor
 node_modules/
+www/
 frontend/dist/
 frontend/node_modules/

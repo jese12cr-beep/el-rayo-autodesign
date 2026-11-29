@@ -898,7 +898,7 @@ class CarPartsDetector {
         }
       }
       const prelimBh = Math.max(40, prelimY1 - prelimY0);
-      const heroCarRoofRegion = this._dilateBool(heroCarMask, w, h, Math.max(9, Math.round(prelimBh * 0.038)));
+      const heroCarRoofTight = this._dilateBool(heroCarMask, w, h, 3);
       const heroCarEroded = this._erodeBool(heroCarMask, w, h, 2);
 
       // Limitar TODAS las piezas detectadas al vehículo principal y excluir escena de fondo (cielo/árboles/muros/autos lejanos)
@@ -913,8 +913,15 @@ class CarPartsDetector {
           if (!isRoofPart) {
             if (!heroCarRegion[i] || hardBgMask[i]) { arr[i] = 0; continue; }
           } else {
-            // Podar estrictamente cualquier píxel del toldo que salga de la silueta real o toque cielo/letreros/árboles
-            if (!heroCarMask[i] || hardBgMask[i]) { arr[i] = 0; continue; }
+            // Permitir hasta 3px sobre el arco superior del toldo solo si no es follaje, cielo ni letrero de fondo
+            if (!heroCarRoofTight[i]) { arr[i] = 0; continue; }
+            if (hardBgMask[i]) {
+              const j = i << 2;
+              const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
+              const lum = lumaArr[i];
+              const isExternalBg = (g - Math.max(r, b) > 14) || (b > r + 14 && g > r + 10) || lum > 235 || lum < 30;
+              if (isExternalBg || !heroCarMask[i]) { arr[i] = 0; continue; }
+            }
           }
           kCnt++;
           const yy = (i / w) | 0, xx = i % w;
@@ -1807,7 +1814,7 @@ export class SegmentationController {
   }
 
   _initSamWorker() {
-    this.worker = new Worker("./js/samWorker.js?v=15", { type: "module" });
+    this.worker = new Worker("./js/samWorker.js?v=16", { type: "module" });
     this.worker.onmessage = event => {
       const msg = event.data || {};
       if (msg.type === "ready") {
