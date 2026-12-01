@@ -54,6 +54,17 @@ vec2 sampleLumaGrad(vec2 uv) {
   return vec2(lR - lL, lD - lU);
 }
 
+// Promedio local de luminancia para extraer reflejos de carrocería y líneas de carácter
+float sampleLocalAvgLum(vec2 uv) {
+  vec2 t = 7.0 / max(u_resolution, vec2(1.0));
+  float s = dot(texture(u_image, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  s += dot(texture(u_image, uv + vec2(t.x, 0.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+  s += dot(texture(u_image, uv - vec2(t.x, 0.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+  s += dot(texture(u_image, uv + vec2(0.0, t.y)).rgb, vec3(0.2126, 0.7152, 0.0722));
+  s += dot(texture(u_image, uv - vec2(0.0, t.y)).rgb, vec3(0.2126, 0.7152, 0.0722));
+  return s * 0.2;
+}
+
 // Conversión RGB <-> HSL en GLSL para reemplazo cromático real (sin efecto multiplicador)
 vec3 rgb2hsl(vec3 c) {
   float maxC = max(c.r, max(c.g, c.b));
@@ -146,77 +157,82 @@ void main() {
   float minC = min(orig.r, min(orig.g, orig.b));
   float origChroma = maxC - minC;
 
-  // Gradiente superficial local para detectar curvas, juntas (shutlines) y reflejos direccionales
+  // Gradiente superficial y detalle local de reflejos reales (evita aspecto plástico plano)
   vec2 grad = sampleLumaGrad(v_uv);
   float edgeEnergy = clamp(length(grad) * 6.5, 0.0, 1.0);
+  float localDetail = lum - sampleLocalAvgLum(v_uv);
 
   // Sombreado superficial relativo (-1 sombras profundas .. 0 tono medio .. +1 cara iluminada)
   float shade = surfaceShadeFactor(lum, u_p15Lum, u_p85Lum, contrastVal);
-  float panelCreaseAO = smoothstep(0.01, 0.14, lum);
+  float panelCreaseAO = smoothstep(0.01, 0.16, lum);
 
-  // Reemplazo cromático real en espacio HSL preservando sombras, volumen y luces del vehículo
+  // Reemplazo cromático real en espacio HSL preservando volumen, reflejos de entorno y profundidad
   vec3 targetHsl = rgb2hsl(clamp(targetColor, 0.0, 1.0));
   float tH = targetHsl.x;
   float tS = targetHsl.y;
   float tL = targetHsl.z;
 
-  // Mapear luminancia objetivo alrededor de tL sin efecto multiplicador oscuro
-  float shadowL = tL * mix(0.26, 0.44, tL);
-  float highL = mix(tL, min(0.95, max(tL + 0.22, tL * 1.38)), 0.78);
+  // Rango dinámico profundo para sombras reales de puertas/defensas y luces limpias de barniz
+  float shadowL = tL * mix(0.14, 0.28, tL);
+  float highL = mix(tL, min(0.95, max(tL + 0.24, tL * 1.42)), 0.80);
   float outL = shade < 0.0
-    ? mix(tL, shadowL, clamp(-shade * 0.92, 0.0, 1.0))
-    : mix(tL, highL, clamp(shade * 0.88, 0.0, 1.0));
-  outL *= mix(0.62, 1.0, panelCreaseAO);
+    ? mix(tL, shadowL, clamp(pow(-shade, 0.88) * 0.96, 0.0, 1.0))
+    : mix(tL, highL, clamp(shade * 0.90, 0.0, 1.0));
 
-  // Flop de saturación: más rica en tonos medios/sombras y más limpia en reflejos intensos
-  float specRoll = smoothstep(0.45, 1.0, shade);
-  float outS = clamp(tS * mix(1.06, 0.78, specRoll), 0.0, 1.0);
+  float detailGain = abs(finishVal - 3.0) < 0.25 ? 0.18 : 0.44;
+  outL = clamp(outL + localDetail * detailGain * contrastVal, 0.015, 0.96);
+  outL *= mix(0.55, 1.0, panelCreaseAO);
 
-  // Acabado Candy Profundo (u_finish == 4): mayor saturación y profundidad luminosa
+  // Flop de saturación automotriz: rica en zonas medias/sombra y desaturada suavemente en reflejos del cielo
+  float specRoll = smoothstep(0.35, 0.98, shade);
+  float outS = clamp(tS * mix(1.08, 0.72, specRoll), 0.0, 1.0);
+
+  // Acabado Candy Profundo (u_finish == 4): mayor saturación y profundidad líquida
   if (abs(finishVal - 4.0) < 0.25) {
-    outS = clamp(tS * 1.18, 0.0, 1.0);
-    outL = clamp(outL * mix(0.84, 1.16, smoothstep(-0.3, 0.8, shade)), 0.03, 0.90);
+    outS = clamp(tS * 1.20, 0.0, 1.0);
+    outL = clamp(outL * mix(0.76, 1.18, smoothstep(-0.35, 0.75, shade)), 0.02, 0.90);
   }
 
   // Acabado Perlado Tricapa (u_finish == 2): desplazamiento cromático iridiscente según curvatura
   if (abs(finishVal - 2.0) < 0.25) {
     float slopeFactor = clamp(grad.x * 4.0 - grad.y * 3.5 + (v_uv.x - 0.5) * 0.6, -1.0, 1.0);
-    tH = fract(tH + slopeFactor * 0.035);
-    outL = clamp(outL + 0.04 * smoothstep(0.1, 0.9, shade), 0.04, 0.96);
+    tH = fract(tH + slopeFactor * 0.038);
+    outL = clamp(outL + 0.045 * smoothstep(0.08, 0.88, shade), 0.03, 0.96);
   }
 
-  vec3 basePaint = hsl2rgb(vec3(tH, outS, clamp(outL, 0.02, 0.96)));
-  vec3 facingHighlight = hsl2rgb(vec3(tH, clamp(tS * 0.72, 0.0, 1.0), min(0.95, tL + 0.24)));
+  vec3 basePaint = hsl2rgb(vec3(tH, outS, clamp(outL, 0.015, 0.96)));
+  vec3 facingHighlight = hsl2rgb(vec3(tH, clamp(tS * 0.68, 0.0, 1.0), min(0.96, tL + 0.26)));
 
-  // Micro-partículas metálicas bicapa (dos escalas rotadas en zonas iluminadas)
+  // Laca / Barniz especular físico: conserva reflejos nítidos de entorno/cielo sobre la nueva pintura
+  float neutMask = 1.0 - smoothstep(0.12, 0.50, origChroma);
+  float realWorldGlare = smoothstep(0.56, 0.95, lum) * mix(0.42, 1.0, neutMask);
+  float detailGlint = clamp(localDetail * 1.35, 0.0, 0.42) * smoothstep(0.34, 0.85, lum);
+  float curveSpecular = smoothstep(0.50, 0.98, shade) * (0.32 + 0.68 * edgeEnergy);
+  float combinedSpec = clamp(max(realWorldGlare, max(curveSpecular * 0.55, detailGlint)), 0.0, 1.0);
+
+  // Micro-partículas metálicas finas bicapa (suaves y atenuadas en reflejos directos de cielo)
   if (abs(finishVal - 1.0) < 0.25 || abs(finishVal - 2.0) < 0.25 || abs(finishVal - 4.0) < 0.25) {
-    vec2 p1 = gl_FragCoord.xy * 0.85;
-    vec2 p2 = mat2(0.8, -0.6, 0.6, 0.8) * (gl_FragCoord.xy * 1.65);
+    vec2 p1 = gl_FragCoord.xy * 1.15;
+    vec2 p2 = mat2(0.8, -0.6, 0.6, 0.8) * (gl_FragCoord.xy * 2.05);
     float f1 = hash12(floor(p1)) - 0.5;
     float f2 = hash12(floor(p2)) - 0.5;
-    float glint = smoothstep(0.28, 0.49, abs(f1)) * sign(f1) * 0.65 + f2 * 0.35;
-    float lightGate = smoothstep(-0.35, 0.75, shade) * (1.0 - edgeEnergy * 0.45);
-    float metWeight = abs(finishVal - 1.0) < 0.25 ? 0.19 : 0.12;
+    float glint = smoothstep(0.30, 0.49, abs(f1)) * sign(f1) * 0.55 + f2 * 0.28;
+    float lightGate = smoothstep(-0.25, 0.72, shade) * (1.0 - edgeEnergy * 0.55) * (1.0 - realWorldGlare * 0.78);
+    float metWeight = abs(finishVal - 1.0) < 0.25 ? 0.09 : 0.06;
     basePaint += mix(vec3(1.0), targetColor, 0.25) * glint * metWeight * metallicVal * lightGate;
   }
 
-  // Laca / Barniz especular dual-lobe (conserva reflejos blancos del cielo/estudio y suprime en Mate Stealth)
-  float neutMask = 1.0 - smoothstep(0.14, 0.52, origChroma);
-  float realWorldGlare = smoothstep(0.66, 0.97, lum) * mix(0.42, 1.0, neutMask);
-  float curveSpecular = smoothstep(0.55, 0.98, shade) * (0.35 + 0.65 * edgeEnergy);
-  float combinedSpec = max(realWorldGlare, curveSpecular * 0.55);
-
-  float finishSpecScale = 1.05;
+  float finishSpecScale = 1.08;
   if (abs(finishVal - 3.0) < 0.25) {
-    finishSpecScale = 0.16;
+    finishSpecScale = 0.14;
     float grayBase = dot(basePaint, vec3(0.299, 0.587, 0.114));
-    basePaint = mix(basePaint, vec3(grayBase), 0.05) + vec3(edgeEnergy * 0.04 * max(0.0, shade + 0.4));
+    basePaint = mix(basePaint, vec3(grayBase), 0.06) + vec3(edgeEnergy * 0.04 * max(0.0, shade + 0.4));
   } else if (abs(finishVal - 0.0) < 0.25 || abs(finishVal - 4.0) < 0.25) {
-    finishSpecScale = 1.25;
+    finishSpecScale = 1.28;
   }
 
   float specMix = clamp(combinedSpec * specularVal * finishSpecScale, 0.0, 0.96);
-  vec3 clearcoatColor = mix(vec3(0.97, 0.985, 1.0), facingHighlight, 0.10);
+  vec3 clearcoatColor = mix(vec3(0.97, 0.985, 1.0), facingHighlight, 0.12);
   vec3 painted = mix(clamp(basePaint, 0.0, 1.0), clearcoatColor, specMix);
 
   float blendAlpha = clamp(mask * opacityVal, 0.0, 1.0);

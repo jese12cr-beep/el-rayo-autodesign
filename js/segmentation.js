@@ -190,7 +190,7 @@ class CarPartsDetector {
     return out;
   }
 
-  _guidedFilterAlpha(boolOrProbArr, lumaArr, w, h, radius = 5, eps = 0.004) {
+  _guidedFilterAlpha(boolOrProbArr, lumaArr, w, h, radius = 5, eps = 0.004, isFloatProb = false) {
     const n = w * h;
     const I = new Float32Array(n);
     const P = new Float32Array(n);
@@ -199,7 +199,7 @@ class CarPartsDetector {
 
     for (let i = 0; i < n; i++) {
       const iv = lumaArr[i] / 255.0;
-      const pv = boolOrProbArr[i] > 0 ? 1.0 : 0.0;
+      const pv = isFloatProb ? boolOrProbArr[i] : (boolOrProbArr[i] > 0 ? 1.0 : 0.0);
       I[i] = iv;
       P[i] = pv;
       II[i] = iv * iv;
@@ -225,10 +225,14 @@ class CarPartsDetector {
     const meanB = this._boxFilterMean(b, w, h, radius);
     const q = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      // S-curve contrast around edges so interior stays ~1.0 solid and borders follow shutlines cleanly
       const raw = Math.max(0, Math.min(1, meanA[i] * I[i] + meanB[i]));
-      const crisp = (raw - 0.5) * 1.45 + 0.5;
-      q[i] = Math.max(0, Math.min(1, crisp));
+      if (isFloatProb) {
+        q[i] = raw;
+      } else {
+        // S-curve contrast around edges so interior stays ~1.0 solid and borders follow shutlines cleanly
+        const crisp = (raw - 0.5) * 1.45 + 0.5;
+        q[i] = Math.max(0, Math.min(1, crisp));
+      }
     }
     return q;
   }
@@ -435,7 +439,7 @@ class CarPartsDetector {
     return out;
   }
 
-  async _runSegformerMask(sourceCanvas, ow, oh) {
+  async _runSegformerMask(sourceCanvas, ow, oh, guideLuma = null) {
     const ort = window.ort;
     const isConstrained = /Android|iPhone|iPad|iPod|Mobile|; wv\)/i.test(navigator.userAgent || "");
     const sw = isConstrained ? 512 : 768;
@@ -469,10 +473,10 @@ class CarPartsDetector {
       const nCls = dims[1], lh = dims[2], lw = dims[3];
       const lPlane = lh * lw;
 
-      const lowCar = new Uint8Array(lPlane);
-      const lowBg = new Uint8Array(lPlane);
+      const lowCarProb = new Float32Array(lPlane);
+      const lowBgProb = new Float32Array(lPlane);
       // Clases estáticas de escena en Cityscapes: road(0), sidewalk(1), building(2), wall(3), fence(4), pole(5), vegetation(8), terrain(9), sky(10)
-      const bgClsSet = new Set([0, 1, 2, 3, 4, 5, 8, 9, 10]);
+      const bgClsArr = [0, 1, 2, 3, 4, 5, 8, 9, 10];
       let hitCount = 0;
 
       for (let i = 0; i < lPlane; i++) {
@@ -485,27 +489,35 @@ class CarPartsDetector {
         for (let cls = 0; cls < nCls; cls++) {
           sumExp += Math.exp(Math.max(-30, logits[cls * lPlane + i] - bestV));
         }
+        const invSum = 1.0 / (sumExp || 1.0);
         const pVeh = (
           (13 < nCls ? Math.exp(Math.max(-30, logits[13 * lPlane + i] - bestV)) : 0) +
           (14 < nCls ? Math.exp(Math.max(-30, logits[14 * lPlane + i] - bestV)) : 0) +
           (15 < nCls ? Math.exp(Math.max(-30, logits[15 * lPlane + i] - bestV)) : 0)
-        ) / (sumExp || 1);
+        ) * invSum;
 
+        let pBg = 0;
+        for (let k = 0; k < bgClsArr.length; k++) {
+          const cId = bgClsArr[k];
+          if (cId < nCls) pBg += Math.exp(Math.max(-30, logits[cId * lPlane + i] - bestV));
+        }
+        pBg *= invSum;
+
+        lowCarProb[i] = pVeh;
         if (bestC === 13 || bestC === 14 || bestC === 15 || pVeh >= 0.34) {
-          lowCar[i] = 1;
           hitCount++;
-        } else if (bgClsSet.has(bestC) && pVeh < 0.20) {
-          lowBg[i] = 1;
+        } else if (pVeh < 0.25) {
+          lowBgProb[i] = pBg;
         }
       }
       if (hitCount < 40) {
         for (let i = 0; i < lPlane; i++) {
           const p13 = 1 / (1 + Math.exp(-logits[13 * lPlane + i]));
-          if (p13 > 0.35) lowCar[i] = 1;
+          if (p13 > lowCarProb[i]) lowCarProb[i] = p13;
         }
       }
 
-      const upsampleBin = (srcArr, thresh) => {
+      const upsampleProb = (srcFloat) => {
         const lc = document.createElement("canvas");
         lc.width = lw;
         lc.height = lh;
@@ -513,7 +525,7 @@ class CarPartsDetector {
         const limg = lctx.createImageData(lw, lh);
         for (let i = 0; i < lPlane; i++) {
           const j = i << 2;
-          const v = srcArr[i] ? 255 : 0;
+          const v = Math.max(0, Math.min(255, Math.round(srcFloat[i] * 255)));
           limg.data[j] = v; limg.data[j + 1] = v; limg.data[j + 2] = v; limg.data[j + 3] = 255;
         }
         lctx.putImageData(limg, 0, 0);
@@ -525,17 +537,27 @@ class CarPartsDetector {
         fctx.imageSmoothingEnabled = true;
         fctx.drawImage(lc, 0, 0, ow, oh);
         const fpx = fctx.getImageData(0, 0, ow, oh).data;
-        const outMask = new Uint8Array(ow * oh);
+        const outProb = new Float32Array(ow * oh);
         for (let i = 0; i < ow * oh; i++) {
-          if (fpx[i << 2] > thresh) outMask[i] = 1;
+          outProb[i] = fpx[i << 2] / 255.0;
         }
-        return outMask;
+        return outProb;
       };
 
-      return {
-        carMask: upsampleBin(lowCar, 118),
-        hardBgMask: upsampleBin(lowBg, 148)
-      };
+      const rawCarProb = upsampleProb(lowCarProb);
+      const rawBgProb = upsampleProb(lowBgProb);
+      // Filtro guiado por la luminancia de alta resolución para ajustar el contorno de SegFormer a los bordes reales del vehículo (elimina escalones 8px)
+      const qCar = guideLuma ? this._guidedFilterAlpha(rawCarProb, guideLuma, ow, oh, 7, 0.0028, true) : rawCarProb;
+      const qBg = guideLuma ? this._guidedFilterAlpha(rawBgProb, guideLuma, ow, oh, 6, 0.0045, true) : rawBgProb;
+
+      const carMask = new Uint8Array(ow * oh);
+      const hardBgMask = new Uint8Array(ow * oh);
+      for (let i = 0; i < ow * oh; i++) {
+        if (qCar[i] > 0.36) carMask[i] = 1;
+        if (qBg[i] > 0.64 && qCar[i] < 0.22) hardBgMask[i] = 1;
+      }
+
+      return { carMask, hardBgMask };
     } finally {
       tensor.dispose?.();
       if (out) Object.values(out).forEach(t => t?.dispose?.());
@@ -654,9 +676,18 @@ class CarPartsDetector {
     const octx = origC.getContext("2d", { willReadFrequently: true });
     octx.drawImage(stageCanvas, 0, 0, w, h);
     const origPx = octx.getImageData(0, 0, w, h).data;
+    const nPix = w * h;
+    const lumaArr = new Float32Array(nPix);
+    const satArr = new Float32Array(nPix);
+    for (let i = 0; i < nPix; i++) {
+      const j = i << 2;
+      const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
+      lumaArr[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+      satArr[i] = Math.max(r, g, b) - Math.min(r, g, b);
+    }
 
     onProgress?.("Detectando silueta y separando vidrio/llantas…", 68);
-    const { carMask, hardBgMask } = await this._runSegformerMask(stageCanvas, w, h);
+    const { carMask, hardBgMask } = await this._runSegformerMask(stageCanvas, w, h, lumaArr);
 
     onProgress?.("Mapeando 33 clases de autopartes en carrocería…", 82);
     const sz = 768;
@@ -719,7 +750,6 @@ class CarPartsDetector {
         }
       }
 
-      const nPix = w * h;
       if (candIndices.length === 0) {
         return { vehicleDetected: false, parts: [], bodyCoveragePct: 0, protectedCount: 0, inferenceMs: Math.round(performance.now() - t0) };
       }
@@ -847,15 +877,6 @@ class CarPartsDetector {
             if (conf > partConfs[cname]) partConfs[cname] = conf;
           }
         }
-      }
-
-      const lumaArr = new Float32Array(nPix);
-      const satArr = new Float32Array(nPix);
-      for (let i = 0; i < nPix; i++) {
-        const j = i << 2;
-        const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
-        lumaArr[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-        satArr[i] = Math.max(r, g, b) - Math.min(r, g, b);
       }
 
       const coreKeys = [
@@ -994,7 +1015,7 @@ class CarPartsDetector {
       }
 
       const fullExcl = new Uint8Array(nPix);
-      const grilleLumaLim = medLuma > 95 ? medLuma * 0.72 : 95;
+      const grilleLumaLim = medLuma > 95 ? medLuma * 0.72 : Math.max(30, Math.min(54, medLuma * 0.58));
       for (let i = 0; i < nPix; i++) {
         if (hardExcl[i]) fullExcl[i] = 1;
         else if (grilleCand[i]) {
@@ -1003,8 +1024,12 @@ class CarPartsDetector {
             const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
             const cd = Math.hypot((r - g) - medCb, (0.5 * (r + g) - b) - medCy);
             if (!(satArr[i] >= Math.max(22, medSat * 0.42) && cd < 58)) fullExcl[i] = 1;
-          } else if (lumaArr[i] < grilleLumaLim) {
-            fullExcl[i] = 1;
+          } else {
+            const j = i << 2;
+            const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
+            const cd = Math.hypot((r - g) - medCb, (0.5 * (r + g) - b) - medCy);
+            const matchesDarkBody = medLuma < 90 && cd < 24 && Math.abs(lumaArr[i] - medLuma) < 36 && lumaArr[i] >= 24 && satArr[i] >= Math.max(12, medSat * 0.55);
+            if (!matchesDarkBody && lumaArr[i] < grilleLumaLim) fullExcl[i] = 1;
           }
         }
       }
@@ -1051,7 +1076,7 @@ class CarPartsDetector {
       const bPillarZone = new Uint8Array(nPix);
       let bpTotal = 0, bpNonPaint = 0, bpRows = 0, bpDarkRows = 0;
       const bpYMin = Math.max(0, Math.floor(hy0 + 0.05 * bhEst));
-      const bpYMax = Math.min(h - 1, Math.ceil(hy0 + 0.54 * bhEst));
+      const bpYMax = Math.min(h - 1, Math.ceil(hy0 + 0.58 * bhEst));
       const maxBpGap = Math.max(24, Math.round(bwEst * 0.075));
 
       for (let y = bpYMin; y <= bpYMax; y++) {
@@ -1200,15 +1225,15 @@ class CarPartsDetector {
         }
         topLumas.sort((a, b) => a - b);
         const refPaintL = topLumas.length > 15 ? topLumas[topLumas.length >> 1] : medLuma;
-        const maxDiffL = Math.min(92, Math.max(66, refPaintL * 0.58));
+        const maxDiffL = Math.min(64, Math.max(44, refPaintL * 0.46));
 
         const fq = [];
         let fHead = 0;
-        for (let y = Math.floor(py0 + ph * 0.45); y <= py1; y++) {
+        for (let y = Math.floor(py0 + ph * 0.72); y <= py1; y++) {
           const row = y * w;
           for (let x = 0; x < w; x++) {
             const i = row + x;
-            if (partArr[i] && lumaArr[i] < 54 && satArr[i] < 24) {
+            if (partArr[i] && lumaArr[i] < 40 && satArr[i] < 16) {
               plasticTrimExcl[i] = 1;
               fq.push(i);
             }
@@ -1222,7 +1247,7 @@ class CarPartsDetector {
           for (let ni = 0; ni < 4; ni++) {
             const nb = nbrs[ni];
             if (nb < 0 || !partArr[nb] || plasticTrimExcl[nb]) continue;
-            if (lumaArr[nb] < maxDiffL && satArr[nb] < 26 && Math.abs(lumaArr[nb] - lC) <= 20) {
+            if (lumaArr[nb] < maxDiffL && satArr[nb] < 16 && Math.abs(lumaArr[nb] - lC) <= 16) {
               plasticTrimExcl[nb] = 1;
               fq.push(nb);
             }
@@ -1253,7 +1278,8 @@ class CarPartsDetector {
             const j = i << 2;
             const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
             const cd = Math.hypot((r - g) - medCb, (0.5 * (r + g) - b) - medCy);
-            if ((lumaArr[i] < 20 && satArr[i] < 20) || (satArr[i] < Math.max(16, medSat * 0.28) && cd > 48 && lumaArr[i] < 142)) {
+            // Solo excluir plástico negro neutro genuino; conservar pintura metálica en sombra de estribos y defensas
+            if ((lumaArr[i] < 20 && satArr[i] < 18) || (satArr[i] < 18 && lumaArr[i] < 58 && cd > 55)) {
               arr[i] = 0; continue;
             }
           } else if (achromTrim && lumaArr[i] < 46 && satArr[i] < 20) {
@@ -1389,21 +1415,21 @@ class CarPartsDetector {
     const q = new Int32Array(nPix);
     const qDist = new Uint16Array(nPix);
     let qHead = 0, qTail = 0;
-    const pMinY = by0 + 0.03 * bh, pMaxY = by0 + 0.64 * bh;
+    const pMinY = by0, pMaxY = by0 + 0.64 * bh;
     const rMinY = by0 + 0.60 * bh;
 
-    const chromCdMax = 36 + t * 18;
-    const chromSatMin = Math.max(18, medSat * (0.44 - t * 0.14));
+    const chromCdMax = 42 + t * 20;
+    const chromSatMin = Math.max(16, medSat * (0.34 - t * 0.12));
     const minAchromL = medLuma < 65
       ? Math.max(20, Math.round(32 - t * 8))
       : Math.max(48, medLuma * (0.54 - t * 0.10));
     const achromSatMax = 38 + t * 14;
     const fullHeroMode = t >= 0.35;
-    // Acotar estrictamente la expansión al halo cercano del cuerpo detectado (nunca trepa al entorno/letreros/autos de fondo)
+    // Acotar la expansión a la carrocería real dentro de heroCarEroded (cubre esquinas de defensa/toldo omitidas por YOLO sin salir al fondo)
     const bodyGrowHalo = fullHeroMode
-      ? this._dilateBool(origBodyMask, w, h, Math.max(5, Math.round(bh * 0.020)))
+      ? this._dilateBool(origBodyMask, w, h, Math.max(7, Math.round(bh * 0.025)))
       : null;
-    const heroFloorY = by0 + Math.round(bh * 0.03);
+    const heroFloorY = by0;
 
     for (let y = by0; y <= by1; y++) {
       const row = y * w;
@@ -1814,7 +1840,7 @@ export class SegmentationController {
   }
 
   _initSamWorker() {
-    this.worker = new Worker("./js/samWorker.js?v=16", { type: "module" });
+    this.worker = new Worker("./js/samWorker.js?v=17", { type: "module" });
     this.worker.onmessage = event => {
       const msg = event.data || {};
       if (msg.type === "ready") {

@@ -1,15 +1,15 @@
 /* El Rayo — Autodesign Studio | Orquestador Principal */
-import { PaintEngine } from "./paintEngine.js?v=16";
-import { SegmentationController } from "./segmentation.js?v=16";
-import { DecalManager, DECAL_CATALOG } from "./decalManager.js?v=16";
-import { BODY_PARTS_CATALOG, QuoteCalculator } from "./quoteCalculator.js?v=16";
-import { AiDesignAssistant } from "./aiAssistant.js?v=16";
-import { AIWorkshopAssistant } from "./aiWorkshopAssistant.js?v=16";
+import { PaintEngine } from "./paintEngine.js?v=17";
+import { SegmentationController } from "./segmentation.js?v=17";
+import { DecalManager, DECAL_CATALOG } from "./decalManager.js?v=17";
+import { BODY_PARTS_CATALOG, QuoteCalculator } from "./quoteCalculator.js?v=17";
+import { AiDesignAssistant } from "./aiAssistant.js?v=17";
+import { AIWorkshopAssistant } from "./aiWorkshopAssistant.js?v=17";
 import {
   saveSessionToIndexedDB,
   loadSessionFromIndexedDB,
   exportOrderQuotePDF
-} from "./storageAndExport.js?v=16";
+} from "./storageAndExport.js?v=17";
 
 const OEM_SWATCHES = [
   // Básicos Taller & Chevrolet
@@ -1706,7 +1706,7 @@ class ElRayoStudioApp {
   _registerServiceWorker() {
     if (!("serviceWorker" in navigator)) return;
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js?v=16").then(reg => {
+      navigator.serviceWorker.register("./sw.js?v=17").then(reg => {
         reg.update?.().catch(() => {});
       }).catch(err => {
         console.warn("Registro de Service Worker omitido:", err);
