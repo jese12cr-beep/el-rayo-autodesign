@@ -920,6 +920,7 @@ class CarPartsDetector {
       }
       const prelimBh = Math.max(40, prelimY1 - prelimY0);
       const heroCarRoofTight = this._dilateBool(heroCarMask, w, h, 3);
+      const roofHeroPad = heroCarRoofTight;
       const heroCarEroded = this._erodeBool(heroCarMask, w, h, 2);
 
       // Limitar TODAS las piezas detectadas al vehículo principal y excluir escena de fondo (cielo/árboles/muros/autos lejanos)
@@ -934,14 +935,14 @@ class CarPartsDetector {
           if (!isRoofPart) {
             if (!heroCarRegion[i] || hardBgMask[i]) { arr[i] = 0; continue; }
           } else {
-            // Permitir hasta 3px sobre el arco superior del toldo solo si no es follaje, cielo ni letrero de fondo
-            if (!heroCarRoofTight[i]) { arr[i] = 0; continue; }
-            if (hardBgMask[i]) {
+            // Permitir arco superior del toldo dentro de roofHeroPad siempre que no sea follaje/cielo/fondo
+            if (!roofHeroPad[i]) { arr[i] = 0; continue; }
+            if (hardBgMask[i] || !heroCarRoofTight[i]) {
               const j = i << 2;
               const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
               const lum = lumaArr[i];
-              const isExternalBg = (g - Math.max(r, b) > 14) || (b > r + 14 && g > r + 10) || lum > 235 || lum < 30;
-              if (isExternalBg || !heroCarMask[i]) { arr[i] = 0; continue; }
+              const isExternalBg = (g - Math.max(r, b) > 12) || (b > r + 16 && g > r + 10) || lum > 235 || lum < 28;
+              if (isExternalBg || hardBgMask[i]) { arr[i] = 0; continue; }
             }
           }
           kCnt++;
@@ -984,6 +985,8 @@ class CarPartsDetector {
       const medOf = a => { a.sort((x, y) => x - y); return a[a.length >> 1] || 0; };
       const medR = medOf(sR), medG = medOf(sG), medB = medOf(sB);
       const medSat = medOf(sSat), medLuma = medOf(sLuma);
+      const p25Luma = sLuma[Math.floor(sLuma.length * 0.25)] || 0;
+      const isGenuinelyLightCar = !((medSat >= 30 && medLuma >= 34) || (medSat >= 48)) && p25Luma >= 72 && medLuma >= 95;
       const medCb = medR - medG, medCy = 0.5 * (medR + medG) - medB;
       const isChromaticCar = (medSat >= 30 && medLuma >= 34) || (medSat >= 48);
 
@@ -1166,8 +1169,10 @@ class CarPartsDetector {
           const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
           const cd = Math.hypot((r - g) - medCb, (0.5 * (r + g) - b) - medCy);
           const isLiner = isChromaticCar
-            ? (satArr[i] < Math.max(24, medSat * 0.38) && cd > 40)
-            : (medLuma >= 75 ? lumaArr[i] < Math.max(76, medLuma * 0.56) : lumaArr[i] < 38);
+            ? (lumaArr[i] < 48 && satArr[i] < 24 && cd > 45)
+            : (isGenuinelyLightCar
+              ? (lumaArr[i] < Math.min(62, p25Luma * 0.62) && satArr[i] < 18)
+              : (lumaArr[i] < 18 && satArr[i] < 10));
           if (isLiner) plasticTrimExcl[i] = 1;
         }
       }
@@ -1255,7 +1260,7 @@ class CarPartsDetector {
         }
       };
 
-      if (!isChromaticCar && medLuma >= 85) {
+      if (isGenuinelyLightCar) {
         diffuserFlood(paintParts["back-bumper"]);
         diffuserFlood(paintParts["front-bumper"]);
         diffuserFlood(paintParts["left_rocker-panel"]);
@@ -1269,7 +1274,7 @@ class CarPartsDetector {
       for (const k of Object.keys(paintParts)) {
         const arr = paintParts[k];
         const inTrim = trimParts.has(k);
-        const achromTrim = !isChromaticCar && medLuma >= 85 && achromTrimParts.has(k);
+        const achromTrim = isGenuinelyLightCar && achromTrimParts.has(k);
         let keptCnt = 0;
         for (let i = 0; i < nPix; i++) {
           if (!arr[i]) continue;
@@ -1282,7 +1287,10 @@ class CarPartsDetector {
             if ((lumaArr[i] < 20 && satArr[i] < 18) || (satArr[i] < 18 && lumaArr[i] < 58 && cd > 55)) {
               arr[i] = 0; continue;
             }
-          } else if (achromTrim && lumaArr[i] < 46 && satArr[i] < 20) {
+          } else if (achromTrim && lumaArr[i] < 26 && satArr[i] < 12) {
+            arr[i] = 0; continue;
+          } else if (!isChromaticCar && achromTrimParts.has(k) && lumaArr[i] < 15 && satArr[i] < 8) {
+            // Excluir tomas de aire huecas negro absoluto en defensas de autos oscuros sin tocar pintura metálica
             arr[i] = 0; continue;
           }
           keptCnt++;
@@ -1327,6 +1335,7 @@ class CarPartsDetector {
         satArr,
         heroCarMask,
         heroCarEroded,
+        roofHeroPad,
         hardBgMask,
         fullExcl,
         moldingExcl,
@@ -1375,10 +1384,10 @@ class CarPartsDetector {
     const t = Math.max(0, Math.min(1, Number(tolerance) || 0));
     const {
       origBodyMask, basePaintParts, basePartConfs, origPx, lumaArr, satArr,
-      heroCarMask, heroCarEroded, hardBgMask, fullExcl, moldingExcl, plasticTrimExcl,
+      heroCarMask, heroCarEroded, roofHeroPad, hardBgMask, fullExcl, moldingExcl, plasticTrimExcl,
       bPillarZone, blackBPillarWhole, glassMask, wheelMask, plateMask, reclaimedRimMask,
       pillarZone, rockerZone, medCb, medCy, medSat, medLuma, isChromaticCar,
-      bx0, by0, bx1, by1, bh, w, h, targetW, targetH, protectedCount
+      bx0, by0, bx1, by1, bh, bw, w, h, targetW, targetH, protectedCount
     } = cache;
 
     const nPix = w * h;
@@ -1429,20 +1438,31 @@ class CarPartsDetector {
     const bodyGrowHalo = fullHeroMode
       ? this._dilateBool(origBodyMask, w, h, Math.max(7, Math.round(bh * 0.025)))
       : null;
+    const chromExactHalo = (fullHeroMode && isChromaticCar)
+      ? this._dilateBool(origBodyMask, w, h, Math.max(18, Math.round(bh * 0.085)))
+      : null;
     const heroFloorY = by0;
+    const yStartLoop = by0;
+    const xPadLoop = Math.round((bw || (bx1 - bx0)) * 0.08);
+    const xStartLoop = Math.max(0, bx0 - xPadLoop);
+    const xEndLoop = Math.min(w - 1, bx1 + xPadLoop);
 
-    for (let y = by0; y <= by1; y++) {
+    for (let y = yStartLoop; y <= by1; y++) {
       const row = y * w;
-      for (let x = bx0; x <= bx1; x++) {
+      for (let x = xStartLoop; x <= xEndLoop; x++) {
         const idx = row + x;
         if (bodyMask[idx]) { q[qTail++] = idx; qDist[idx] = 1; continue; }
-        if (!heroCarMask[idx] || hardBgMask[idx] || strictExclEdge[idx] || bPillarZone[idx]) continue;
+        if (hardBgMask[idx] || strictExclEdge[idx] || bPillarZone[idx]) continue;
 
-        const inPillarBand = pillarZone[idx] && y >= pMinY && y <= pMaxY;
+        const inRoofArch = Boolean(roofHeroPad && roofHeroPad[idx] && pillarZone[idx] && y <= by0 + 0.30 * bh);
+        if (!heroCarMask[idx] && !inRoofArch) continue;
+
+        const inPillarBand = pillarZone[idx] && y >= yStartLoop && y <= pMaxY;
         const inRockerBand = rockerZone && rockerZone[idx] && y >= rMinY && y <= by1;
         const inReclaimedRim = reclaimedRimMask[idx];
         const inSafeHeroBody = fullHeroMode && heroCarEroded[idx] && bodyGrowHalo[idx] && y >= heroFloorY;
-        if (!inSafeHeroBody && !inPillarBand && !inRockerBand && !inReclaimedRim) continue;
+        const inChromCorner = Boolean(chromExactHalo && chromExactHalo[idx] && heroCarMask[idx]);
+        if (!inSafeHeroBody && !inPillarBand && !inRockerBand && !inReclaimedRim && !inRoofArch && !inChromCorner) continue;
 
         const j = idx << 2;
         const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
@@ -1450,16 +1470,23 @@ class CarPartsDetector {
         if (isChromaticCar) {
           const strongSpecularPaint = inSafeHeroBody &&
             lumaArr[idx] >= Math.max(175, medLuma * 1.18) && lumaArr[idx] < 248 && satArr[idx] < 48;
-          if ((cd < chromCdMax && satArr[idx] >= chromSatMin && lumaArr[idx] >= 20) || strongSpecularPaint || inReclaimedRim) {
+          const exactChromMatch = inChromCorner && cd < 34 && satArr[idx] >= Math.max(32, medSat * 0.40) && lumaArr[idx] >= 22;
+          const stdChromMatch = (inSafeHeroBody || inPillarBand || inRockerBand || inRoofArch) &&
+            cd < chromCdMax && satArr[idx] >= chromSatMin && lumaArr[idx] >= 20;
+          if (stdChromMatch || exactChromMatch || strongSpecularPaint || inReclaimedRim) {
             allowedGrow[idx] = 1;
           }
         } else {
+          if (inRoofArch && !heroCarMask[idx]) {
+            // En arco del toldo fuera de heroCarMask: rechazar estrictamente follaje verde y cielo quemado
+            if ((g - Math.max(r, b) > 12) || lumaArr[idx] > 232 || lumaArr[idx] < 45) continue;
+          }
           const dHi = lumaArr[idx] - medLuma;
           const dLo = medLuma - lumaArr[idx];
           const tolHi = (inRockerBand ? 105 : 85) + t * 32;
           const tolLo = (medLuma >= 90 ? 74 : 48) + t * 20;
           const coolSkyOnSilver = medLuma >= 100 && b >= g - 4 && g >= r - 8 && (r - b) <= 18 && (g - Math.max(r, b)) <= 12 && (b - r) <= 82;
-          const colorOk = (satArr[idx] < achromSatMax && cd < (42 + t * 14)) || coolSkyOnSilver;
+          const colorOk = (satArr[idx] < achromSatMax && cd < (inRoofArch && !heroCarMask[idx] ? 32 : (42 + t * 14))) || coolSkyOnSilver;
           if (colorOk && dHi <= tolHi && dLo <= tolLo && lumaArr[idx] >= minAchromL) {
             allowedGrow[idx] = 1;
             if (inRockerBand && lumaArr[idx] >= Math.max(78, medLuma * 0.54)) {
@@ -1515,10 +1542,14 @@ class CarPartsDetector {
       partConfs["pillars"] = 0.85;
     }
 
-    // Filtrado final por componentes conectadas dentro de heroCarMask (elimina motas o islas sueltas en fondo/reflejos)
+    // Filtrado final por componentes conectadas dentro de heroCarMask + arco superior de toldo validado
+    const validCarMask = new Uint8Array(nPix);
+    for (let i = 0; i < nPix; i++) {
+      if (heroCarMask[i] || (roofHeroPad && roofHeroPad[i] && pillarZone[i])) validCarMask[i] = 1;
+    }
     const cleanBodyMask = this._filterLargeComponents(bodyMask, w, h, 0.015);
     for (let i = 0; i < nPix; i++) {
-      bodyMask[i] = (cleanBodyMask[i] && heroCarMask[i] && !hardBgMask[i] && !strictExclEdge[i]) ? 1 : 0;
+      bodyMask[i] = (cleanBodyMask[i] && validCarMask[i] && !hardBgMask[i] && !strictExclEdge[i]) ? 1 : 0;
     }
 
     // FASE C: Cierre morfológico sensible al color + relleno de micro-huecos encerrados + asignación por panel
@@ -1536,7 +1567,7 @@ class CarPartsDetector {
       lumaArr,
       satArr,
       blockedMask: healBlocked,
-      heroCarMask,
+      heroCarMask: validCarMask,
       reclaimedRimMask,
       isChromaticCar,
       medCb,
@@ -1840,7 +1871,7 @@ export class SegmentationController {
   }
 
   _initSamWorker() {
-    this.worker = new Worker("./js/samWorker.js?v=17", { type: "module" });
+    this.worker = new Worker("./js/samWorker.js?v=18", { type: "module" });
     this.worker.onmessage = event => {
       const msg = event.data || {};
       if (msg.type === "ready") {

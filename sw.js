@@ -1,5 +1,5 @@
 /* El Rayo — Autodesign Studio Service Worker (Offline PWA + Cache IA) */
-const STATIC_CACHE = "el-rayo-static-v17";
+const STATIC_CACHE = "el-rayo-static-v18";
 const MODEL_CACHE = "el-rayo-models-v3";
 
 const LOCAL_ASSETS = [

@@ -1,15 +1,15 @@
 /* El Rayo — Autodesign Studio | Orquestador Principal */
-import { PaintEngine } from "./paintEngine.js?v=17";
-import { SegmentationController } from "./segmentation.js?v=17";
-import { DecalManager, DECAL_CATALOG } from "./decalManager.js?v=17";
-import { BODY_PARTS_CATALOG, QuoteCalculator } from "./quoteCalculator.js?v=17";
-import { AiDesignAssistant } from "./aiAssistant.js?v=17";
-import { AIWorkshopAssistant } from "./aiWorkshopAssistant.js?v=17";
+import { PaintEngine } from "./paintEngine.js?v=18";
+import { SegmentationController } from "./segmentation.js?v=18";
+import { DecalManager, DECAL_CATALOG } from "./decalManager.js?v=18";
+import { BODY_PARTS_CATALOG, QuoteCalculator } from "./quoteCalculator.js?v=18";
+import { AiDesignAssistant } from "./aiAssistant.js?v=18";
+import { AIWorkshopAssistant } from "./aiWorkshopAssistant.js?v=18";
 import {
   saveSessionToIndexedDB,
   loadSessionFromIndexedDB,
   exportOrderQuotePDF
-} from "./storageAndExport.js?v=17";
+} from "./storageAndExport.js?v=18";
 
 const OEM_SWATCHES = [
   // Básicos Taller & Chevrolet
@@ -272,15 +272,16 @@ class ElRayoStudioApp {
       btn.textContent = sw.hex === this.state.paintOptions.hex ? "✓" : "";
       btn.addEventListener("click", () => {
         if (sw.finish) {
-          this.state.paintOptions.finish = sw.finish;
-          this.quoteCalc?.setFinish(sw.finish);
+          if (this.state.scope !== "piece") {
+            this.quoteCalc?.setFinish(sw.finish);
+          }
           document.querySelectorAll(".finish-btn").forEach(fb => {
             const act = fb.dataset.finish === sw.finish;
             fb.classList.toggle("active", act);
             fb.setAttribute("aria-pressed", String(act));
           });
         }
-        this._applyColor(sw.hex, sw.name);
+        this._applyColor(sw.hex, sw.name, sw.finish || null);
       });
       swatchGrid.appendChild(btn);
     }
@@ -1192,6 +1193,7 @@ class ElRayoStudioApp {
       const isSelected = this.state.scope === "piece" && this.seg.selectedPartId === part.id;
       const customPaint = this.state.partPaints.get(part.id);
       btn.className = `detected-part-btn${isSelected ? " active" : ""}`;
+      btn.dataset.partId = part.id;
       btn.setAttribute("aria-pressed", String(isSelected));
       btn.innerHTML = `
         <span>${customPaint ? "🎨 " : ""}${part.label}</span>
@@ -1241,7 +1243,7 @@ class ElRayoStudioApp {
     this.showToast(`${matched} piezas mapeadas automáticamente al presupuesto.`);
   }
 
-  _applyColor(hex, name) {
+  _applyColor(hex, name, finish = null) {
     const upper = hex.toUpperCase();
     this.state.selectedColorName = name;
     document.getElementById("selectedColorName").textContent = name;
@@ -1254,7 +1256,8 @@ class ElRayoStudioApp {
       btn.textContent = match ? "✓" : "";
     });
 
-    this._applyActivePaintUpdate({ hex: upper });
+    const patch = finish ? { hex: upper, finish } : { hex: upper };
+    this._applyActivePaintUpdate(patch);
     if (this.paint.hasImage && this.seg.lastCoveragePct < 0.2) {
       this.seg.triggerAutoSegment();
       this.showToast("Segmentando vehículo para aplicar el tono…");
@@ -1706,7 +1709,7 @@ class ElRayoStudioApp {
   _registerServiceWorker() {
     if (!("serviceWorker" in navigator)) return;
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js?v=17").then(reg => {
+      navigator.serviceWorker.register("./sw.js?v=18").then(reg => {
         reg.update?.().catch(() => {});
       }).catch(err => {
         console.warn("Registro de Service Worker omitido:", err);

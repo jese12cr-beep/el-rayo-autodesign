@@ -137,12 +137,12 @@ void main() {
     vec4 finSample = texture(u_finishMap, v_uv);
     mask = clamp(tintSample.a, 0.0, 1.0);
     if (mask > 0.002) {
-      // Des-premultiplicar el canal RGB almacenado por Canvas2D para evitar bordes oscuros en fronteras suaves
-      targetColor = clamp(tintSample.rgb / max(tintSample.a, 0.004), 0.0, 1.0);
-      finishVal = floor((finSample.r / max(finSample.a, 0.004)) * 4.0 + 0.5);
-      metallicVal = clamp(finSample.g / max(finSample.a, 0.004), 0.0, 1.0);
-      specularVal = clamp(finSample.b / max(finSample.a, 0.004), 0.0, 1.0);
-      contrastVal = max(0.5, (finSample.a / max(mask, 0.01)) * 2.5);
+      // UNPACK_PREMULTIPLY_ALPHA_WEBGL=false entrega canales RGB ya des-premultiplicados
+      targetColor = clamp(tintSample.rgb, 0.0, 1.0);
+      finishVal = floor(clamp(finSample.r, 0.0, 1.0) * 4.0 + 0.5);
+      metallicVal = clamp(finSample.g, 0.0, 1.0);
+      specularVal = clamp(finSample.b, 0.0, 1.0);
+      contrastVal = clamp((finSample.a / max(mask, 0.01)) * 2.5, 0.6, 2.2);
       opacityVal = 1.0;
     }
   }
@@ -159,56 +159,67 @@ void main() {
 
   // Gradiente superficial y detalle local de reflejos reales (evita aspecto plástico plano)
   vec2 grad = sampleLumaGrad(v_uv);
-  float edgeEnergy = clamp(length(grad) * 6.5, 0.0, 1.0);
+  float edgeEnergy = clamp(length(grad) * 6.0, 0.0, 1.0);
   float localDetail = lum - sampleLocalAvgLum(v_uv);
 
   // Sombreado superficial relativo (-1 sombras profundas .. 0 tono medio .. +1 cara iluminada)
   float shade = surfaceShadeFactor(lum, u_p15Lum, u_p85Lum, contrastVal);
-  float panelCreaseAO = smoothstep(0.01, 0.16, lum);
+  // Oclusión de uniones normalizada al tono base del auto (no oscurece puertas de autos negros/azules)
+  float panelCreaseAO = smoothstep(0.005, max(0.055, u_p15Lum * 0.45), lum);
 
-  // Reemplazo cromático real en espacio HSL preservando volumen, reflejos de entorno y profundidad
+  // Reemplazo cromático real en espacio HSL con protección acromática para Blanco Perla y Negro Jet
   vec3 targetHsl = rgb2hsl(clamp(targetColor, 0.0, 1.0));
+  float targetChroma = max(targetColor.r, max(targetColor.g, targetColor.b)) - min(targetColor.r, min(targetColor.g, targetColor.b));
   float tH = targetHsl.x;
-  float tS = targetHsl.y;
+  float tS = targetHsl.y * smoothstep(0.018, 0.12, targetChroma);
   float tL = targetHsl.z;
 
-  // Rango dinámico profundo para sombras reales de puertas/defensas y luces limpias de barniz
-  float shadowL = tL * mix(0.14, 0.28, tL);
-  float highL = mix(tL, min(0.95, max(tL + 0.24, tL * 1.42)), 0.80);
+  // Curva tonal automotriz equilibrada para negros profundos, blancos con volumen 3D y colores vivos
+  float effTL = tL > 0.88 ? mix(0.86, 0.90, (tL - 0.88) / 0.12) : tL;
+  float shadowL = effTL < 0.20
+    ? (effTL * 0.26)
+    : mix(effTL * 0.28, min(0.52, effTL * 0.56), smoothstep(0.20, 0.90, effTL));
+  float highL = effTL < 0.18
+    ? min(0.36, effTL + 0.18)
+    : mix(effTL, min(0.98, max(effTL + 0.16, effTL * 1.24)), 0.78);
   float outL = shade < 0.0
-    ? mix(tL, shadowL, clamp(pow(-shade, 0.88) * 0.96, 0.0, 1.0))
-    : mix(tL, highL, clamp(shade * 0.90, 0.0, 1.0));
+    ? mix(effTL, shadowL, clamp(pow(-shade, 0.92) * 0.94, 0.0, 1.0))
+    : mix(effTL, highL, clamp(shade * 0.85, 0.0, 1.0));
 
-  float detailGain = abs(finishVal - 3.0) < 0.25 ? 0.18 : 0.44;
-  outL = clamp(outL + localDetail * detailGain * contrastVal, 0.015, 0.96);
-  outL *= mix(0.55, 1.0, panelCreaseAO);
+  float detailGain = abs(finishVal - 3.0) < 0.25 ? 0.14 : 0.36;
+  outL = clamp(outL + localDetail * detailGain * contrastVal, 0.015, 0.97);
+  outL *= mix(0.62, 1.0, panelCreaseAO);
 
-  // Flop de saturación automotriz: rica en zonas medias/sombra y desaturada suavemente en reflejos del cielo
-  float specRoll = smoothstep(0.35, 0.98, shade);
-  float outS = clamp(tS * mix(1.08, 0.72, specRoll), 0.0, 1.0);
+  // Flop de saturación automotriz: rica en zonas medias/sombra, ligeramente suave en luces altas
+  float specRoll = smoothstep(0.45, 0.98, shade);
+  float outS = clamp(tS * mix(1.06, 0.80, specRoll), 0.0, 1.0);
 
   // Acabado Candy Profundo (u_finish == 4): mayor saturación y profundidad líquida
   if (abs(finishVal - 4.0) < 0.25) {
-    outS = clamp(tS * 1.20, 0.0, 1.0);
-    outL = clamp(outL * mix(0.76, 1.18, smoothstep(-0.35, 0.75, shade)), 0.02, 0.90);
+    outS = clamp(tS * 1.18, 0.0, 1.0);
+    outL = clamp(outL * mix(0.80, 1.12, smoothstep(-0.35, 0.78, shade)), 0.02, 0.88);
   }
 
-  // Acabado Perlado Tricapa (u_finish == 2): desplazamiento cromático iridiscente según curvatura
+  // Acabado Perlado Tricapa (u_finish == 2): desplazamiento cromático iridiscente solo si tiene croma
   if (abs(finishVal - 2.0) < 0.25) {
     float slopeFactor = clamp(grad.x * 4.0 - grad.y * 3.5 + (v_uv.x - 0.5) * 0.6, -1.0, 1.0);
-    tH = fract(tH + slopeFactor * 0.038);
-    outL = clamp(outL + 0.045 * smoothstep(0.08, 0.88, shade), 0.03, 0.96);
+    if (targetChroma > 0.04) {
+      tH = fract(tH + slopeFactor * 0.032);
+    }
+    outL = clamp(outL + 0.035 * smoothstep(0.10, 0.90, shade), 0.03, 0.97);
   }
 
-  vec3 basePaint = hsl2rgb(vec3(tH, outS, clamp(outL, 0.015, 0.96)));
-  vec3 facingHighlight = hsl2rgb(vec3(tH, clamp(tS * 0.68, 0.0, 1.0), min(0.96, tL + 0.26)));
+  vec3 basePaint = hsl2rgb(vec3(tH, outS, clamp(outL, 0.015, 0.97)));
+  vec3 facingHighlight = hsl2rgb(vec3(tH, clamp(outS * 0.55, 0.0, 1.0), min(0.97, max(tL + 0.22, 0.65))));
 
-  // Laca / Barniz especular físico: conserva reflejos nítidos de entorno/cielo sobre la nueva pintura
-  float neutMask = 1.0 - smoothstep(0.12, 0.50, origChroma);
-  float realWorldGlare = smoothstep(0.56, 0.95, lum) * mix(0.42, 1.0, neutMask);
-  float detailGlint = clamp(localDetail * 1.35, 0.0, 0.42) * smoothstep(0.34, 0.85, lum);
-  float curveSpecular = smoothstep(0.50, 0.98, shade) * (0.32 + 0.68 * edgeEnergy);
-  float combinedSpec = clamp(max(realWorldGlare, max(curveSpecular * 0.55, detailGlint)), 0.0, 1.0);
+  // Barniz especular relativo a la luminancia real del auto (evita lavado blanco en autos claros/grises)
+  float neutMask = 1.0 - smoothstep(0.12, 0.48, origChroma);
+  float glareLo = max(0.76, u_p85Lum + 0.06);
+  float glareHi = min(0.995, glareLo + 0.18);
+  float realWorldGlare = smoothstep(glareLo, glareHi, lum) * mix(0.32, 1.0, neutMask);
+  float detailGlint = clamp(localDetail * 1.15, 0.0, 0.34) * smoothstep(max(0.45, u_meanLum + 0.05), 0.94, lum);
+  float curveSpecular = smoothstep(0.62, 0.99, shade) * (0.28 + 0.72 * edgeEnergy);
+  float combinedSpec = clamp(max(realWorldGlare, max(curveSpecular * 0.42, detailGlint)), 0.0, 1.0);
 
   // Micro-partículas metálicas finas bicapa (suaves y atenuadas en reflejos directos de cielo)
   if (abs(finishVal - 1.0) < 0.25 || abs(finishVal - 2.0) < 0.25 || abs(finishVal - 4.0) < 0.25) {
@@ -216,26 +227,32 @@ void main() {
     vec2 p2 = mat2(0.8, -0.6, 0.6, 0.8) * (gl_FragCoord.xy * 2.05);
     float f1 = hash12(floor(p1)) - 0.5;
     float f2 = hash12(floor(p2)) - 0.5;
-    float glint = smoothstep(0.30, 0.49, abs(f1)) * sign(f1) * 0.55 + f2 * 0.28;
-    float lightGate = smoothstep(-0.25, 0.72, shade) * (1.0 - edgeEnergy * 0.55) * (1.0 - realWorldGlare * 0.78);
-    float metWeight = abs(finishVal - 1.0) < 0.25 ? 0.09 : 0.06;
-    basePaint += mix(vec3(1.0), targetColor, 0.25) * glint * metWeight * metallicVal * lightGate;
+    float glint = smoothstep(0.30, 0.49, abs(f1)) * sign(f1) * 0.50 + f2 * 0.25;
+    float lightGate = smoothstep(-0.20, 0.75, shade) * (1.0 - edgeEnergy * 0.55) * (1.0 - realWorldGlare * 0.80);
+    float metWeight = abs(finishVal - 1.0) < 0.25 ? 0.08 : 0.055;
+    basePaint += mix(vec3(1.0), targetColor, 0.28) * glint * metWeight * metallicVal * lightGate;
   }
 
-  float finishSpecScale = 1.08;
+  float finishSpecScale = 0.72;
+  float maxSpecCap = 0.46;
   if (abs(finishVal - 3.0) < 0.25) {
-    finishSpecScale = 0.14;
+    finishSpecScale = 0.10;
+    maxSpecCap = 0.08;
     float grayBase = dot(basePaint, vec3(0.299, 0.587, 0.114));
-    basePaint = mix(basePaint, vec3(grayBase), 0.06) + vec3(edgeEnergy * 0.04 * max(0.0, shade + 0.4));
+    basePaint = mix(basePaint, vec3(grayBase), 0.06) + vec3(edgeEnergy * 0.03 * max(0.0, shade + 0.4));
   } else if (abs(finishVal - 0.0) < 0.25 || abs(finishVal - 4.0) < 0.25) {
-    finishSpecScale = 1.28;
+    finishSpecScale = 0.88;
+    maxSpecCap = 0.52;
   }
+  if (tL < 0.20) maxSpecCap = min(maxSpecCap, 0.36);
 
-  float specMix = clamp(combinedSpec * specularVal * finishSpecScale, 0.0, 0.96);
-  vec3 clearcoatColor = mix(vec3(0.97, 0.985, 1.0), facingHighlight, 0.12);
+  float specMix = clamp(combinedSpec * specularVal * finishSpecScale, 0.0, maxSpecCap);
+  vec3 clearcoatColor = mix(vec3(0.96, 0.98, 1.0), facingHighlight, 0.22);
   vec3 painted = mix(clamp(basePaint, 0.0, 1.0), clearcoatColor, specMix);
 
-  float blendAlpha = clamp(mask * opacityVal, 0.0, 1.0);
+  // Cobertura total en tonos blancos/claros para que el color original oscuro no trasluzca
+  float effOpacity = mix(opacityVal, 1.0, smoothstep(0.60, 0.92, tL));
+  float blendAlpha = clamp(mask * effOpacity, 0.0, 1.0);
   outColor = vec4(mix(orig, painted, blendAlpha), origSample.a);
 }
 `;
