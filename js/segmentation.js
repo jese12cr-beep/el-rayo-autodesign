@@ -1438,12 +1438,9 @@ class CarPartsDetector {
     const bodyGrowHalo = fullHeroMode
       ? this._dilateBool(origBodyMask, w, h, Math.max(7, Math.round(bh * 0.025)))
       : null;
-    const chromExactHalo = (fullHeroMode && isChromaticCar)
-      ? this._dilateBool(origBodyMask, w, h, Math.max(18, Math.round(bh * 0.085)))
-      : null;
     const heroFloorY = by0;
     const yStartLoop = by0;
-    const xPadLoop = Math.round((bw || (bx1 - bx0)) * 0.08);
+    const xPadLoop = Math.round((bw || (bx1 - bx0)) * 0.04);
     const xStartLoop = Math.max(0, bx0 - xPadLoop);
     const xEndLoop = Math.min(w - 1, bx1 + xPadLoop);
 
@@ -1461,8 +1458,7 @@ class CarPartsDetector {
         const inRockerBand = rockerZone && rockerZone[idx] && y >= rMinY && y <= by1;
         const inReclaimedRim = reclaimedRimMask[idx];
         const inSafeHeroBody = fullHeroMode && heroCarEroded[idx] && bodyGrowHalo[idx] && y >= heroFloorY;
-        const inChromCorner = Boolean(chromExactHalo && chromExactHalo[idx] && heroCarMask[idx]);
-        if (!inSafeHeroBody && !inPillarBand && !inRockerBand && !inReclaimedRim && !inRoofArch && !inChromCorner) continue;
+        if (!inSafeHeroBody && !inPillarBand && !inRockerBand && !inReclaimedRim && !inRoofArch) continue;
 
         const j = idx << 2;
         const r = origPx[j], g = origPx[j + 1], b = origPx[j + 2];
@@ -1470,10 +1466,7 @@ class CarPartsDetector {
         if (isChromaticCar) {
           const strongSpecularPaint = inSafeHeroBody &&
             lumaArr[idx] >= Math.max(175, medLuma * 1.18) && lumaArr[idx] < 248 && satArr[idx] < 48;
-          const exactChromMatch = inChromCorner && cd < 34 && satArr[idx] >= Math.max(32, medSat * 0.40) && lumaArr[idx] >= 22;
-          const stdChromMatch = (inSafeHeroBody || inPillarBand || inRockerBand || inRoofArch) &&
-            cd < chromCdMax && satArr[idx] >= chromSatMin && lumaArr[idx] >= 20;
-          if (stdChromMatch || exactChromMatch || strongSpecularPaint || inReclaimedRim) {
+          if ((cd < chromCdMax && satArr[idx] >= chromSatMin && lumaArr[idx] >= 20) || strongSpecularPaint || inReclaimedRim) {
             allowedGrow[idx] = 1;
           }
         } else {
@@ -1871,7 +1864,7 @@ export class SegmentationController {
   }
 
   _initSamWorker() {
-    this.worker = new Worker("./js/samWorker.js?v=18", { type: "module" });
+    this.worker = new Worker("./js/samWorker.js?v=19", { type: "module" });
     this.worker.onmessage = event => {
       const msg = event.data || {};
       if (msg.type === "ready") {
